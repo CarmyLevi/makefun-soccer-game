@@ -1,17 +1,48 @@
-<!doctype html>
+<!DOCTYPE html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="icon" href="data:,">
 <title>Senja Strikers — 5-a-side soccer</title>
 <style>
-  html, body { margin: 0; padding: 0; background: #0b1f14; height: 100%; overflow: hidden; }
-  body { display: flex; align-items: center; justify-content: center; }
-  canvas { display: block; background: #14532a; box-shadow: 0 0 60px rgba(0,0,0,.6); }
+  html, body {
+    margin: 0;
+    padding: 0;
+    background: #0a2e1a;
+    min-height: 100%;
+  }
+  body {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    font-family: system-ui, -apple-system, sans-serif;
+    color: #e8f5ec;
+  }
+  h1 {
+    margin: 14px 0 8px;
+    font-size: 22px;
+    letter-spacing: 1px;
+  }
+  h1 span { color: #ffb347; }
+  canvas {
+    display: block;
+    background: #0d1f14;
+    border-radius: 10px;
+    box-shadow: 0 10px 40px rgba(0, 0, 0, 0.55);
+  }
+  p.hint {
+    margin: 10px 0 16px;
+    font-size: 13px;
+    color: rgba(232, 245, 236, 0.75);
+  }
 </style>
 </head>
 <body>
+<h1>SENJA <span>STRIKERS</span></h1>
 <canvas id="game" width="1280" height="720"></canvas>
+<p class="hint">Senja FC vs Rimba FC &middot; two minutes, most goals wins &middot; WASD move, click pass, Space shoot</p>
 <script type="module" src="./src/main.js"></script>
 </body>
 </html>

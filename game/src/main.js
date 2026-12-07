@@ -1,148 +1,158 @@
-// Senja Strikers — the game loop and wiring. One job: run the match.
-// Owns the canvas, the clock, the human's player, the sounds and the screens.
-// The rules live in world.js, the brains in ai.js, the pictures in render.js.
-import { CANVAS, STEP } from './config.js';
-import { makeAudio } from './audio.js';
-import { autoControlled, bestPassTarget, driveAi, shootAtGoal } from './ai.js';
-import { makeInput } from './input.js';
-import { drawWorld } from './render.js';
-import { stageShot } from './shots.js';
+// Senja Strikers — game loop and wiring.
+// Reads ?shot= to stage a screenshot scene, otherwise runs the match:
+// input -> AI -> world -> render, with sounds on the events the world
+// reports each step.
+
+import { CONFIG, clamp } from './config.js';
 import {
-  EVENT_GOAL_AWAY,
-  EVENT_GOAL_HOME,
-  EVENT_OVER,
   createWorld,
-  kickBall,
-  movePlayer,
-  nearestPlayer,
-  passBall,
-  startMatch,
   stepWorld,
+  passBall,
+  shootBall,
+  bestPassTarget,
+  pickControlled,
+  resetKickoff,
 } from './world.js';
-import { angleTo, dist } from './random.js';
+import { updateAI, maybeComputerPass } from './ai.js';
+import { Input } from './input.js';
+import { draw } from './render.js';
+import { SoundFX } from './audio.js';
+import { stageShot } from './shots.js';
 
 const canvas = document.getElementById('game');
 const ctx = canvas.getContext('2d');
-const audio = makeAudio();
-const input = makeInput(canvas);
 const params = new URLSearchParams(window.location.search);
 const shotName = params.get('shot');
-const seed = Number(params.get('seed') || 7);
+const seed = parseInt(params.get('seed') || '1', 10) || 1;
 
 const world = createWorld(seed);
-let controlled = null;
-let paused = false;
-let lastTime = 0;
-let accumulator = 0;
+const sfx = new SoundFX();
 
-function switchPlayer() {
-  if (!world.ball.owner) {
-    controlled = autoControlled(world);
-    return;
-  }
-  // When we have the ball, switch to the best passing option instead.
-  const mates = world.players.filter((p) => p.team === 'home' && p.role !== 'keeper' && p !== controlled);
-  const best = mates.sort((a, b) => dist(a.x, a.y, world.ball.x, world.ball.y) - dist(b.x, b.y, world.ball.x, world.ball.y))[0];
-  if (best) controlled = best;
-}
-
-function humanDriver(w, dt) {
-  if (!controlled) controlled = autoControlled(w);
-  const move = input.move();
-  movePlayer(w, controlled, move.x, move.y, dt, input.sprint());
-  // Auto-switch to whoever traps our pass.
-  if (w.ball.owner && w.ball.owner.team === 'home' && w.ball.owner !== controlled) {
-    controlled = w.ball.owner;
-  }
-  // Loose ball nearby: run to it is automatic through auto-switch.
-  if (!w.ball.owner) {
-    const closest = nearestPlayer(w, 'home', w.ball.x, w.ball.y, 'outfield');
-    if (closest && closest !== controlled && dist(closest.x, closest.y, w.ball.x, w.ball.y) < 60) {
-      controlled = closest;
+function drainEvents() {
+  for (const ev of world.events) {
+    if (ev.type === 'pass') sfx.pass();
+    else if (ev.type === 'shoot') sfx.kick(ev.power);
+    else if (ev.type === 'tackle') sfx.kick(0.4);
+    else if (ev.type === 'goal') {
+      sfx.cheer();
+      sfx.whistle(false);
+    } else if (ev.type === 'fulltime') {
+      sfx.whistle(true);
+      sfx.cheer();
     }
   }
-  if (input.consumeSwitch()) switchPlayer();
-  if (input.consumePass() && w.ball.owner === controlled) {
-    const aim = input.aim(controlled);
-    const target = bestPassTarget(w, controlled);
-    if (target) passBall(w, controlled, target);
-    else {
-      const angle = angleTo(controlled.x, controlled.y, aim.x, aim.y);
-      kickBall(w, controlled, angle, 0.45, 0);
-    }
-    audio.pass();
-  }
-  if (input.consumeShoot() && w.ball.owner === controlled) {
-    shootAtGoal(w, controlled);
-    audio.kick(0.9);
-  }
+  world.events.length = 0;
 }
 
-function handleEvents(events) {
-  if (events & EVENT_GOAL_HOME || events & EVENT_GOAL_AWAY) {
-    audio.cheer();
-    audio.goalHorn();
-    audio.whistle(false);
-  }
-  if (events & EVENT_OVER) {
-    audio.whistle(true);
-  }
+function humanPass() {
+  sfx.ensure();
+  if (world.phase !== 'play' || !world.carrier) return;
+  if (world.carrier.team !== 0) return;
+  const target = bestPassTarget(world, world.carrier);
+  if (target) passBall(world, world.carrier, target);
 }
 
-function frame(time) {
-  requestAnimationFrame(frame);
-  if (paused) { lastTime = time; return; }
-  const dt = Math.min(0.1, (time - lastTime) / 1000 || STEP);
-  lastTime = time;
-
-  if (input.consumeStart() && world.phase === 'title') {
-    audio.unlock();
-    startMatch(world);
-    controlled = autoControlled(world);
-  }
-  if (input.consumeRestart() && (world.phase === 'over' || world.phase === 'goal')) {
-    startMatch(world);
-    controlled = autoControlled(world);
-  }
-  if (input.consumePause() && world.phase === 'play') paused = !paused;
-  if (input.consumeShoot() && world.phase === 'title') {
-    audio.unlock();
-    startMatch(world);
-    controlled = autoControlled(world);
-  }
-
-  accumulator += dt;
-  while (accumulator >= STEP) {
-    accumulator -= STEP;
-    if (world.phase === 'play') {
-      const events = stepWorld(world, STEP, (w, stepDt) => {
-        humanDriver(w, stepDt);
-        driveAi(w, stepDt, controlled);
-      });
-      handleEvents(events);
-    } else if (world.phase === 'goal') {
-      stepWorld(world, STEP, null);
-    }
-  }
-  drawWorld(ctx, world, controlled, time / 1000);
+function humanShoot(targetX, targetY, power) {
+  sfx.ensure();
+  if (world.phase !== 'play' || !world.carrier) return;
+  if (world.carrier.team !== 0) return;
+  shootBall(world, world.carrier, targetX, targetY, power);
 }
 
-// Screenshot mode: stage one deterministic scene, draw it once, stop.
-// ?shot=start|play|goal|end&seed=1 — the frame is the game itself, simulated.
-if (shotName) {
-  const staged = stageShot(shotName, world);
-  controlled = autoControlled(world);
-  drawWorld(ctx, world, controlled, shotName === 'goal' ? 1.4 : 2.0);
-  document.title = `Senja Strikers — shot ${staged.screen}`;
-} else {
-  world.phase = 'title';
-  controlled = autoControlled(world);
-  canvas.addEventListener('mousedown', () => {
-    audio.unlock();
-    if (world.phase === 'title') {
-      startMatch(world);
-      controlled = autoControlled(world);
+const input = new Input(canvas, {
+  onPass: humanPass,
+  onShoot: humanShoot,
+  onSwitch: () => {
+    sfx.ensure();
+    pickControlled(world);
+  },
+  onRestart: () => {
+    sfx.ensure();
+    const fresh = createWorld(seed);
+    // Swap the fresh state into the live world object in place, so the
+    // loop, the renderer and the input hooks keep working.
+    for (const key of Object.keys(world)) delete world[key];
+    Object.assign(world, fresh);
+  },
+  onPause: () => {
+    if (world.phase === 'play' || world.paused) {
+      world.paused = !world.paused;
     }
+  },
+});
+
+// First gesture unlocks audio in the browser.
+window.addEventListener('pointerdown', () => sfx.ensure(), { once: true });
+window.addEventListener('keydown', () => sfx.ensure(), { once: true });
+
+function renderFrame() {
+  draw(ctx, world, {
+    aim: { x: input.mouse.x, y: input.mouse.y },
+    charging: input.charging,
+    chargePower: input.chargePower,
   });
-  requestAnimationFrame((t) => { lastTime = t; requestAnimationFrame(frame); });
 }
+
+if (shotName) {
+  // Screenshot mode: stage the scene, settle it for a few fixed steps
+  // so dribbles and runs look natural, then paint one still frame.
+  stageShot(world, shotName, seed);
+  if (shotName === 'play') {
+    for (let i = 0; i < 24; i += 1) {
+      updateAI(world, 1 / 60);
+      stepWorld(world, 1 / 60, { moveX: 0.55, moveY: 0.12, sprint: false });
+    }
+    // The staged carrier must still own the ball after settling.
+    const carrier = world.players.find((p) => p.team === 0 && p.role === 'FW');
+    if (carrier && !world.carrier) {
+      world.carrier = carrier;
+      world.ball.x = carrier.x + 20;
+      world.ball.y = carrier.y + 6;
+    }
+  }
+  world.time = 1.35; // freeze the crowd mid-bounce for a lively frame
+  renderFrame();
+  window.__shotReady = true;
+} else {
+  let last = performance.now();
+  function frame(now) {
+    const dt = clamp((now - last) / 1000, 0, 1 / 20);
+    last = now;
+    input.tick(dt);
+    const move = input.moveVector();
+    // The AI only thinks once the whistle has gone: during kick-off
+    // the teams hold formation, so nobody can pre-run a press and
+    // steal the ball before play has fairly started.
+    if (world.phase === 'play') {
+      updateAI(world, dt);
+      maybeComputerPass(world);
+    }
+    stepWorld(world, dt, {
+      moveX: move.x,
+      moveY: move.y,
+      sprint: input.sprinting,
+    });
+    drainEvents();
+    // Auto-switch control to the nearest Senja player when Rimba win
+    // the ball back, so the human is never stranded far from play.
+    if (
+      world.phase === 'play' &&
+      world.carrier &&
+      world.carrier.team === 1 &&
+      world.controlled &&
+      Math.hypot(
+        world.controlled.x - world.ball.x,
+        world.controlled.y - world.ball.y,
+      ) > 420
+    ) {
+      pickControlled(world);
+    }
+    renderFrame();
+    requestAnimationFrame(frame);
+  }
+  renderFrame();
+  requestAnimationFrame(frame);
+}
+
+// Exposed for the hand-in smoke test and for debugging in the console.
+window.__senja = { world, CONFIG };
