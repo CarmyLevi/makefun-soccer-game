@@ -1,116 +1,134 @@
-// Senja Strikers — keyboard and mouse. One job: turn keys and clicks into intents
-// (move direction, sprint, aim point, pass, shoot, switch player, restart).
-// It never touches the world itself; main.js asks it what the player wants.
-export function makeInput(canvas) {
-  const keys = new Set();
-  const state = {
-    mouseX: 0,
-    mouseY: 0,
-    mouseDown: false,
-    passPressed: false,
-    shootPressed: false,
-    shootHeld: 0,
-    switchPressed: false,
-    restartPressed: false,
-    startPressed: false,
-    pausePressed: false,
-  };
+// Senja Strikers — keyboard and mouse input.
+// WASD / arrows move, click or X passes, Space or right-click shoots
+// toward the mouse, Shift sprints, Q switches player, R restarts,
+// P pauses. The game loop polls this; nothing here touches the world.
 
-  function keyName(e) {
-    return e.key.length === 1 ? e.key.toLowerCase() : e.key;
+export class Input {
+  constructor(canvas, hooks) {
+    this.canvas = canvas;
+    this.hooks = hooks || {};
+    this.keys = new Set();
+    this.mouse = { x: 640, y: 360, inside: false };
+    this.shootHeld = false;
+    this.shootCharge = 0;
+    this._onKeyDown = (e) => this.keyDown(e);
+    this._onKeyUp = (e) => this.keyUp(e);
+    this._onMouseMove = (e) => this.mouseMove(e);
+    this._onMouseDown = (e) => this.mouseDown(e);
+    this._onMouseUp = (e) => this.mouseUp(e);
+    this._onContext = (e) => e.preventDefault();
+    this._onBlur = () => {
+      this.keys.clear();
+      this.shootHeld = false;
+    };
+    window.addEventListener('keydown', this._onKeyDown);
+    window.addEventListener('keyup', this._onKeyUp);
+    canvas.addEventListener('mousemove', this._onMouseMove);
+    canvas.addEventListener('mousedown', this._onMouseDown);
+    window.addEventListener('mouseup', this._onMouseUp);
+    canvas.addEventListener('contextmenu', this._onContext);
+    window.addEventListener('blur', this._onBlur);
   }
 
-  window.addEventListener('keydown', (e) => {
-    const k = keyName(e);
-    if (['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', ' '].includes(e.key)) e.preventDefault();
-    if (!e.repeat) {
-      if (k === 'x' || k === 'c') state.passPressed = true;
-      if (k === ' ') state.shootPressed = true;
-      if (k === 'q' || k === 'tab') { state.switchPressed = true; e.preventDefault(); }
-      if (k === 'r') state.restartPressed = true;
-      if (k === 'enter') state.startPressed = true;
-      if (k === 'p' || k === 'escape') state.pausePressed = true;
+  destroy() {
+    window.removeEventListener('keydown', this._onKeyDown);
+    window.removeEventListener('keyup', this._onKeyUp);
+    this.canvas.removeEventListener('mousemove', this._onMouseMove);
+    this.canvas.removeEventListener('mousedown', this._onMouseDown);
+    window.removeEventListener('mouseup', this._onMouseUp);
+    this.canvas.removeEventListener('contextmenu', this._onContext);
+    window.removeEventListener('blur', this._onBlur);
+  }
+
+  keyDown(e) {
+    const k = e.key.toLowerCase();
+    if ([' ', 'arrowup', 'arrowdown', 'arrowleft', 'arrowright'].includes(k)) {
+      e.preventDefault();
     }
-    keys.add(k);
-    keys.add(e.key);
-  });
-  window.addEventListener('keyup', (e) => {
-    keys.delete(keyName(e));
-    keys.delete(e.key);
-  });
-  window.addEventListener('blur', () => keys.clear());
-
-  function mousePos(e) {
-    const rect = canvas.getBoundingClientRect();
-    state.mouseX = ((e.clientX - rect.left) / rect.width) * canvas.width;
-    state.mouseY = ((e.clientY - rect.top) / rect.height) * canvas.height;
-  }
-  canvas.addEventListener('mousemove', mousePos);
-  canvas.addEventListener('mousedown', (e) => {
-    mousePos(e);
-    state.mouseDown = true;
-    if (e.button === 0) state.passPressed = true;
-    if (e.button === 2) state.shootPressed = true;
-  });
-  window.addEventListener('mouseup', () => { state.mouseDown = false; });
-  canvas.addEventListener('contextmenu', (e) => e.preventDefault());
-
-  function held(...names) {
-    return names.some((n) => keys.has(n));
+    if (e.repeat) {
+      this.keys.add(k);
+      return;
+    }
+    this.keys.add(k);
+    if (k === 'x') this.hooks.onPass && this.hooks.onPass();
+    if (k === ' ') {
+      this.shootHeld = true;
+      this.shootCharge = 0;
+    }
+    if (k === 'q') this.hooks.onSwitch && this.hooks.onSwitch();
+    if (k === 'r') this.hooks.onRestart && this.hooks.onRestart();
+    if (k === 'p') this.hooks.onPause && this.hooks.onPause();
   }
 
-  return {
-    state,
-    // Movement vector from WASD or arrows, normalized.
-    move() {
-      let x = 0;
-      let y = 0;
-      if (held('a', 'ArrowLeft')) x -= 1;
-      if (held('d', 'ArrowRight')) x += 1;
-      if (held('w', 'ArrowUp')) y -= 1;
-      if (held('s', 'ArrowDown')) y += 1;
-      const len = Math.hypot(x, y);
-      return len > 0 ? { x: x / len, y: y / len } : { x: 0, y: 0 };
-    },
-    sprint() {
-      return held('Shift', 'ShiftLeft', 'ShiftRight');
-    },
-    aim(player) {
-      // Aim at the mouse when it has moved over the canvas, else where the player faces.
-      if (state.mouseX !== 0 || state.mouseY !== 0) {
-        return { x: state.mouseX, y: state.mouseY };
-      }
-      return { x: player.x + Math.cos(player.face) * 120, y: player.y + Math.sin(player.face) * 120 };
-    },
-    consumePass() {
-      const v = state.passPressed;
-      state.passPressed = false;
-      return v;
-    },
-    consumeShoot() {
-      const v = state.shootPressed;
-      state.shootPressed = false;
-      return v;
-    },
-    consumeSwitch() {
-      const v = state.switchPressed;
-      state.switchPressed = false;
-      return v;
-    },
-    consumeRestart() {
-      const v = state.restartPressed;
-      state.restartPressed = false;
-      return v;
-    },
-    consumeStart() {
-      const v = state.startPressed;
-      state.startPressed = false;
-      return v;
-    },
-    consumePause() {
-      const v = state.pausePressed;
-      state.pausePressed = false;
-      return v;
-    },
-  };
+  keyUp(e) {
+    const k = e.key.toLowerCase();
+    this.keys.delete(k);
+    if (k === ' ' && this.shootHeld) {
+      this.shootHeld = false;
+      const power = 0.35 + Math.min(this.shootCharge, 0.65);
+      this.hooks.onShoot && this.hooks.onShoot(this.mouse.x, this.mouse.y, power);
+      this.shootCharge = 0;
+    }
+  }
+
+  mouseMove(e) {
+    const rect = this.canvas.getBoundingClientRect();
+    this.mouse.x = ((e.clientX - rect.left) / rect.width) * this.canvas.width;
+    this.mouse.y = ((e.clientY - rect.top) / rect.height) * this.canvas.height;
+    this.mouse.inside = true;
+  }
+
+  mouseDown(e) {
+    this.mouseMove(e);
+    if (e.button === 0) {
+      this.hooks.onPass && this.hooks.onPass();
+    } else if (e.button === 2) {
+      this.shootHeld = true;
+      this.shootCharge = 0;
+    }
+  }
+
+  mouseUp(e) {
+    if (e.button === 2 && this.shootHeld) {
+      this.shootHeld = false;
+      const power = 0.35 + Math.min(this.shootCharge, 0.65);
+      this.hooks.onShoot && this.hooks.onShoot(this.mouse.x, this.mouse.y, power);
+      this.shootCharge = 0;
+    }
+  }
+
+  // Called every frame so a held shot keeps charging.
+  tick(dt) {
+    if (this.shootHeld) {
+      this.shootCharge = Math.min(this.shootCharge + dt, 0.65);
+    }
+  }
+
+  // Normalised movement vector from the held keys.
+  moveVector() {
+    let x = 0;
+    let y = 0;
+    if (this.keys.has('a') || this.keys.has('arrowleft')) x -= 1;
+    if (this.keys.has('d') || this.keys.has('arrowright')) x += 1;
+    if (this.keys.has('w') || this.keys.has('arrowup')) y -= 1;
+    if (this.keys.has('s') || this.keys.has('arrowdown')) y += 1;
+    if (x !== 0 && y !== 0) {
+      const len = Math.sqrt(2);
+      x /= len;
+      y /= len;
+    }
+    return { x, y };
+  }
+
+  get sprinting() {
+    return this.keys.has('shift');
+  }
+
+  get charging() {
+    return this.shootHeld;
+  }
+
+  get chargePower() {
+    return 0.35 + Math.min(this.shootCharge, 0.65);
+  }
 }
