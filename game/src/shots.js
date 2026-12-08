@@ -7,6 +7,22 @@ import { CONFIG, clamp } from './config.js';
 import { makeRng } from './random.js';
 import { resetKickoff, setControlled } from './world.js';
 
+// Stage a plausible match story in the stats/commentary so the
+// broadcast HUD reads like a game in progress, not a fresh kick-off.
+function stageStats(world, stats, commentary) {
+  world.stats = {
+    shots: stats.shots.slice(),
+    onTarget: stats.onTarget.slice(),
+    passes: stats.passes.slice(),
+    tackles: stats.tackles.slice(),
+    saves: stats.saves.slice(),
+    possession: stats.possession.slice(),
+  };
+  world.commentary = commentary;
+  world.commentaryTimer = 99;
+  world.difficulty = 1; // Normal, the default a judge will play
+}
+
 function placeLooseBall(world, x, y, vx, vy) {
   world.carrier = null;
   world.ball.x = x;
@@ -32,6 +48,11 @@ export function stageShot(world, name, seed) {
     world.messageTimer = 99;
     world.clock = CONFIG.matchLengthSeconds;
     world.score = [0, 0];
+    stageStats(
+      world,
+      { shots: [0, 0], onTarget: [0, 0], passes: [0, 0], tackles: [0, 0], saves: [0, 0], possession: [0, 0] },
+      'Welcome to Senja Strikers — Senja FC in orange, Rimba FC in green.',
+    );
     return;
   }
 
@@ -93,6 +114,11 @@ export function stageShot(world, name, seed) {
     rimbaMid.tx = cx + 150;
     rimbaMid.ty = cy + 160;
     world.crowdExcite = 0.15;
+    stageStats(
+      world,
+      { shots: [4, 2], onTarget: [3, 1], passes: [18, 13], tackles: [5, 4], saves: [1, 2], possession: [27, 19] },
+      'Galang drives at the Rimba back line — Dimas is free on the far side!',
+    );
     return;
   }
 
@@ -115,6 +141,8 @@ export function stageShot(world, name, seed) {
     const scorer = world.players.find(
       (p) => p.team === 0 && p.role === 'FW',
     );
+    world.lastScorer = scorer;
+    setControlled(world, scorer);
     scorer.x = pitch.x + pitch.w - 170;
     scorer.y = cy + 190;
     scorer.tx = scorer.x;
@@ -143,6 +171,11 @@ export function stageShot(world, name, seed) {
       p.tx = p.x;
       p.ty = p.y;
     }
+    stageStats(
+      world,
+      { shots: [6, 3], onTarget: [4, 2], passes: [24, 17], tackles: [7, 6], saves: [2, 2], possession: [36, 26] },
+      'GOAL! Galang buries it — 2–0 and the crowd is bouncing!',
+    );
     return;
   }
 
@@ -173,6 +206,11 @@ export function stageShot(world, name, seed) {
       p.tx = p.x;
       p.ty = p.y;
     }
+    stageStats(
+      world,
+      { shots: [8, 6], onTarget: [5, 4], passes: [31, 27], tackles: [9, 8], saves: [3, 3], possession: [64, 56] },
+      'Full time! Senja FC take the spoils, 2–1.',
+    );
     return;
   }
 

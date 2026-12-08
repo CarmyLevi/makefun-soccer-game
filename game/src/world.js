@@ -18,6 +18,7 @@ function makePlayer(teamIndex, slot) {
     team: teamIndex,
     role: FORMATION[slot].role,
     num: FORMATION[slot].num,
+    name: CONFIG.teams[teamIndex].names[slot],
     x: spot.x,
     y: spot.y,
     homeX: spot.x,
@@ -30,6 +31,8 @@ function makePlayer(teamIndex, slot) {
     stamina: CONFIG.staminaMax,
     sprinting: false,
     tackleTimer: 0,
+    slideTimer: 0, // cooldown before the next slide tackle
+    slideRecoverTimer: 0, // slowed while getting up from a lunge
     decideTimer: 0,
     burst: 1,
     controlled: false,
@@ -57,6 +60,25 @@ export function createWorld(seed) {
     events: [],
     goalTeam: -1,
     lastScorer: null,
+    difficulty: CONFIG.defaultDifficulty,
+    // Live match stats, shown under the scoreboard and at full time.
+    // Possession is seconds spent as the carrier's team; the renderer
+    // turns it into a percentage.
+    stats: {
+      shots: [0, 0],
+      onTarget: [0, 0],
+      passes: [0, 0],
+      tackles: [0, 0],
+      saves: [0, 0],
+      possession: [0, 0],
+    },
+    // The broadcast line at the foot of the screen. Events below
+    // refresh it; it fades back to a holding line when it expires.
+    commentary: 'Welcome to Senja Strikers — Senja FC in orange, Rimba FC in green.',
+    commentaryTimer: 6,
+    lastShotTeam: -1, // whose shot is in flight, for save detection
+    lastShotBy: null,
+    warnedLast30: false,
   };
   for (let t = 0; t < 2; t += 1) {
     for (let s = 0; s < FORMATION.length; s += 1) {
@@ -65,6 +87,26 @@ export function createWorld(seed) {
   }
   resetKickoff(world, 0);
   return world;
+}
+
+// Refresh the commentary ticker. Longer lines (a goal) linger;
+// routine ones make way for the next moment of play.
+export function say(world, text, seconds) {
+  world.commentary = text;
+  world.commentaryTimer = seconds || 4;
+}
+
+export function difficultyOf(world) {
+  return CONFIG.difficulties[world.difficulty] || CONFIG.difficulties[1];
+}
+
+// Possession as whole percentages that always add up to 100.
+export function possessionPct(world) {
+  const held = world.stats.possession;
+  const total = held[0] + held[1];
+  if (total <= 0) return [50, 50];
+  const home = Math.round((held[0] / total) * 100);
+  return [home, 100 - home];
 }
 
 export function resetKickoff(world, teamIndex) {
@@ -79,6 +121,8 @@ export function resetKickoff(world, teamIndex) {
     p.vy = 0;
     p.stamina = CONFIG.staminaMax;
     p.tackleTimer = 0;
+    p.slideTimer = 0;
+    p.slideRecoverTimer = 0;
     p.facing = CONFIG.teams[p.team].attackDir === 1 ? 0 : Math.PI;
   }
   world.ball.x = pitch.x + pitch.w / 2;
@@ -105,6 +149,15 @@ export function resetKickoff(world, teamIndex) {
   world.message = teamIndex === 0 ? 'Senja FC kick-off' : 'Rimba FC kick-off';
   world.messageTimer = CONFIG.kickoffPause;
   world.goalTeam = -1;
+  world.lastShotTeam = -1;
+  world.lastShotBy = null;
+  say(
+    world,
+    teamIndex === 0
+      ? 'Arka gets us under way for Senja — can Galang find space in behind?'
+      : 'Rimba restart through Seno. Senja need to press as a unit.',
+    5,
+  );
   pickControlled(world);
 }
 
@@ -190,7 +243,47 @@ export function passBall(world, from, to) {
   world.ball.vz = 0;
   world.ball.lastTouch = from.team;
   world.carrier = null;
+  world.lastShotTeam = -1;
+  world.stats.passes[from.team] += 1;
   world.events.push({ type: 'pass', team: from.team });
+  return true;
+}
+
+// Through-ball: the same release as a pass, but aimed well ahead of
+// the best-placed runner at pace, so he meets it in stride behind
+// the last defender instead of checking back to collect it.
+export function throughBall(world, from) {
+  if (!from || world.carrier !== from) return false;
+  // The runner is the furthest-forward outfield team-mate, not the
+  // safest pass: a through-ball to someone behind you is just a
+  // clearance with extra steps.
+  const dir0 = CONFIG.teams[from.team].attackDir;
+  let to = null;
+  let bestAdvance = -Infinity;
+  for (const mate of world.players) {
+    if (mate.team !== from.team || mate === from || mate.role === 'GK') continue;
+    const advance = (mate.x - from.x) * dir0 + Math.abs(mate.vx) * 0.2;
+    if (advance > bestAdvance) {
+      bestAdvance = advance;
+      to = mate;
+    }
+  }
+  if (!to) return false;
+  const dir = CONFIG.teams[from.team].attackDir;
+  const leadX = to.x + to.vx * CONFIG.throughLead + dir * 90;
+  const leadY = to.y + to.vy * CONFIG.throughLead;
+  const dx = leadX - world.ball.x;
+  const dy = leadY - world.ball.y;
+  const len = Math.sqrt(dx * dx + dy * dy) || 1;
+  world.ball.vx = (dx / len) * CONFIG.throughSpeed;
+  world.ball.vy = (dy / len) * CONFIG.throughSpeed;
+  world.ball.vz = 0;
+  world.ball.lastTouch = from.team;
+  world.carrier = null;
+  world.lastShotTeam = -1;
+  world.stats.passes[from.team] += 1;
+  say(world, `${from.name} slides it through for ${to.name} — in behind!`, 4);
+  world.events.push({ type: 'through', team: from.team });
   return true;
 }
 
@@ -206,6 +299,27 @@ export function shootBall(world, player, targetX, targetY, power) {
   world.ball.vz = CONFIG.shotLift * p;
   world.ball.lastTouch = player.team;
   world.carrier = null;
+  world.stats.shots[player.team] += 1;
+  // On target = the shot's line crosses the goal plane inside the
+  // mouth, wherever the player happened to aim the mouse.
+  const goalX = attackGoalCenterX(player.team);
+  const mouth = goalMouthRange();
+  if ((goalX - world.ball.x) * dx > 0) {
+    const t = (goalX - world.ball.x) / dx;
+    const yAtGoal = world.ball.y + dy * t;
+    if (yAtGoal > mouth.top && yAtGoal < mouth.bottom) {
+      world.stats.onTarget[player.team] += 1;
+    }
+  }
+  world.lastShotTeam = player.team;
+  world.lastShotBy = player;
+  say(
+    world,
+    p > 0.75
+      ? `${player.name} lets fly — thunderous strike!`
+      : `${player.name} shoots for ${CONFIG.teams[player.team].short}!`,
+    3.5,
+  );
   world.events.push({ type: 'shoot', team: player.team, power: p });
   return true;
 }
@@ -213,15 +327,24 @@ export function shootBall(world, player, targetX, targetY, power) {
 function awardGoal(world, scoringTeam) {
   world.score[scoringTeam] += 1;
   world.goalTeam = scoringTeam;
-  world.lastScorer = world.ball.lastTouch === scoringTeam
-    ? world.players.find((p) => p.team === scoringTeam && p.role === 'FW')
-    : null;
+  world.lastScorer = world.lastShotBy && world.lastShotTeam === scoringTeam
+    ? world.lastShotBy
+    : world.players.find((p) => p.team === scoringTeam && p.role === 'FW');
+  world.lastShotTeam = -1;
+  world.lastShotBy = null;
   world.carrier = null;
   world.phase = 'goal';
   world.phaseTimer = CONFIG.goalCelebration;
   world.crowdExcite = 1;
   world.message = `GOAL! ${CONFIG.teams[scoringTeam].name} score!`;
   world.messageTimer = CONFIG.goalCelebration;
+  say(
+    world,
+    world.lastScorer
+      ? `GOAL! ${world.lastScorer.name} buries it — ${world.score[0]}–${world.score[1]} and the crowd is bouncing!`
+      : `GOAL! ${CONFIG.teams[scoringTeam].name} strike — ${world.score[0]}–${world.score[1]}!`,
+    CONFIG.goalCelebration + 1,
+  );
   world.events.push({ type: 'goal', team: scoringTeam });
 }
 
@@ -244,6 +367,8 @@ function awardThrowIn(world, exitX, exitY) {
   world.phaseTimer = CONFIG.deadBallPause;
   world.message = `Throw-in — ${CONFIG.teams[awarded].short}`;
   world.messageTimer = CONFIG.deadBallPause;
+  world.lastShotTeam = -1;
+  say(world, `Out of play. Throw-in to ${CONFIG.teams[awarded].name}.`, 3);
   world.events.push({ type: 'throwin', team: awarded });
 }
 
@@ -264,6 +389,12 @@ function awardGoalKick(world, defendingTeam) {
   world.phaseTimer = CONFIG.deadBallPause;
   world.message = `Goal kick — ${CONFIG.teams[defendingTeam].short}`;
   world.messageTimer = CONFIG.deadBallPause;
+  world.lastShotTeam = -1;
+  say(
+    world,
+    `Wide of the post — goal kick, ${taker ? taker.name : CONFIG.teams[defendingTeam].short} to restart.`,
+    3,
+  );
   world.events.push({ type: 'goalkick', team: defendingTeam });
 }
 
@@ -287,6 +418,12 @@ function movePlayer(world, p, dt, isControlled, moveX, moveY) {
     ? (p.sprinting ? CONFIG.playerSprintSpeed : CONFIG.playerWalkSpeed)
     : base;
   speed *= p.burst || 1;
+  // Difficulty only sharpens Rimba; Senja's own AI team-mates keep
+  // the same legs at every level so the human is never punished.
+  if (!isControlled && p.team === 1 && p.role !== 'GK') {
+    speed *= difficultyOf(world).aiSpeedFactor;
+  }
+  if (p.slideRecoverTimer > 0) speed *= CONFIG.slideSlowFactor;
   if (isControlled) {
     const tired = CONFIG.staminaMinSpeed +
       (1 - CONFIG.staminaMinSpeed) * (p.stamina / CONFIG.staminaMax);
@@ -312,6 +449,8 @@ function movePlayer(world, p, dt, isControlled, moveX, moveY) {
   p.y = clamp(p.y, pitch.y + margin, pitch.y + pitch.h - margin);
 
   if (p.tackleTimer > 0) p.tackleTimer -= dt;
+  if (p.slideTimer > 0) p.slideTimer -= dt;
+  if (p.slideRecoverTimer > 0) p.slideRecoverTimer -= dt;
   if (isControlled) {
     if (p.sprinting && (dirX !== 0 || dirY !== 0)) {
       p.stamina = Math.max(0, p.stamina - CONFIG.staminaDrain * dt);
@@ -405,11 +544,14 @@ function stepBall(world, dt) {
     return;
   }
 
-  // A slow ball near a player is trapped and controlled.
-  if (b.z < 26 && speed < 540) {
+  // A slow ball near a player is trapped and controlled. Keepers
+  // get strong hands: they can gather a much faster shot than an
+  // outfielder can trap, which is what makes a save a save.
+  if (b.z < 26 && speed < 780) {
     let best = null;
     let bestDist = Infinity;
     for (const p of world.players) {
+      if (speed >= 540 && p.role !== 'GK') continue;
       const d = distance(p.x, p.y, b.x, b.y);
       if (d < CONFIG.controlRadius && d < bestDist) {
         bestDist = d;
@@ -418,6 +560,18 @@ function stepBall(world, dt) {
     }
     if (best) {
       const prev = world.carrier;
+      // A keeper gathering a shot from the other side is a save.
+      if (
+        best.role === 'GK' &&
+        world.lastShotTeam !== -1 &&
+        world.lastShotTeam !== best.team
+      ) {
+        world.stats.saves[best.team] += 1;
+        say(world, `Saved by ${best.name}! Strong hands from the keeper.`, 4);
+        world.events.push({ type: 'save', team: best.team });
+      }
+      world.lastShotTeam = -1;
+      world.lastShotBy = null;
       world.carrier = best;
       b.vx = 0;
       b.vy = 0;
@@ -438,6 +592,8 @@ function tryTackles(world) {
     if (distance(foe.x, foe.y, carrier.x, carrier.y) < CONFIG.tackleRadius) {
       foe.tackleTimer = CONFIG.tackleCooldown;
       carrier.tackleTimer = CONFIG.tackleCooldown;
+      world.stats.tackles[foe.team] += 1;
+      say(world, `${foe.name} nicks it off ${carrier.name} — turnover!`, 3);
       world.carrier = foe;
       world.ball.lastTouch = foe.team;
       world.events.push({ type: 'tackle', team: foe.team });
@@ -448,10 +604,39 @@ function tryTackles(world) {
   }
 }
 
+// Slide tackle (F): the controlled player lunges. Inside slideRange
+// of an opposing carrier he wins the ball cleanly; from further out
+// — or with nobody to tackle — he still goes to ground, slowed while
+// he gets up, so spamming it is a real risk near your own goal.
+export function slideTackle(world) {
+  const p = world.controlled;
+  if (!p || world.phase !== 'play' || p.slideTimer > 0) return false;
+  p.slideTimer = CONFIG.slideCooldown;
+  p.slideRecoverTimer = CONFIG.slideRecover;
+  const carrier = world.carrier;
+  if (
+    carrier &&
+    carrier.team !== p.team &&
+    distance(p.x, p.y, carrier.x, carrier.y) < CONFIG.slideRange
+  ) {
+    carrier.tackleTimer = CONFIG.tackleCooldown;
+    world.carrier = p;
+    world.ball.lastTouch = p.team;
+    world.stats.tackles[p.team] += 1;
+    say(world, `Crunching slide from ${p.name} — ball won!`, 3.5);
+    world.events.push({ type: 'slide', team: p.team, won: true });
+    return true;
+  }
+  say(world, `${p.name} slides in and misses — he's on the deck!`, 3);
+  world.events.push({ type: 'slide', team: p.team, won: false });
+  return false;
+}
+
 // control: { moveX, moveY, sprint } for the human player.
 export function stepWorld(world, dt, control) {
   world.time += dt;
   if (world.messageTimer > 0) world.messageTimer -= dt;
+  if (world.commentaryTimer > 0) world.commentaryTimer -= dt;
   if (world.crowdExcite > 0) {
     world.crowdExcite = Math.max(0, world.crowdExcite - dt * 0.25);
   }
@@ -493,12 +678,30 @@ export function stepWorld(world, dt, control) {
   if (world.phase !== 'play') return;
 
   world.clock -= dt;
+  if (world.carrier) world.stats.possession[world.carrier.team] += dt;
+  if (world.clock <= 30 && !world.warnedLast30) {
+    world.warnedLast30 = true;
+    say(
+      world,
+      world.score[0] === world.score[1]
+        ? 'Thirty seconds left and we are level — who wants the winner?'
+        : 'Thirty seconds left — the leaders just have to see this out!',
+      5,
+    );
+  }
   if (world.clock <= 0) {
     world.clock = 0;
     world.phase = 'fulltime';
     world.carrier = null;
     world.message = 'Full time!';
     world.messageTimer = 999;
+    say(
+      world,
+      world.score[0] === world.score[1]
+        ? 'Full time — honours even under the lights.'
+        : `Full time! ${CONFIG.teams[world.score[0] > world.score[1] ? 0 : 1].name} take the spoils.`,
+      999,
+    );
     world.events.push({ type: 'fulltime' });
     return;
   }

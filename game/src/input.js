@@ -1,7 +1,9 @@
 // Senja Strikers — keyboard and mouse input.
-// WASD / arrows move, click or X passes, Space or right-click shoots
-// toward the mouse, Shift sprints, Q switches player, R restarts,
-// P pauses. The game loop polls this; nothing here touches the world.
+// WASD / arrows move, click or X passes, E plays a through-ball into
+// space, Space or right-click shoots toward the mouse, Shift sprints,
+// F slide-tackles, Q switches player, 1/2/3 pick the difficulty,
+// R restarts, P pauses. The loop polls this; nothing here touches
+// the world.
 
 export class Input {
   constructor(canvas, hooks) {
@@ -51,6 +53,11 @@ export class Input {
     }
     this.keys.add(k);
     if (k === 'x') this.hooks.onPass && this.hooks.onPass();
+    if (k === 'e') this.hooks.onThrough && this.hooks.onThrough();
+    if (k === 'f') this.hooks.onSlide && this.hooks.onSlide();
+    if (k === '1' || k === '2' || k === '3') {
+      this.hooks.onDifficulty && this.hooks.onDifficulty(Number(k) - 1);
+    }
     if (k === ' ') {
       this.shootHeld = true;
       this.shootCharge = 0;

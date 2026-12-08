@@ -4,6 +4,7 @@
 
 import { CONFIG, goalMouthRange, clamp } from './config.js';
 import { makeRng } from './random.js';
+import { possessionPct, difficultyOf } from './world.js';
 
 // The crowd is fixed for the life of the page: same seats every frame.
 const crowdRng = makeRng(20261207);
@@ -219,6 +220,37 @@ function drawPlayer(ctx, world, p) {
     p.y + Math.sin(p.facing) * (CONFIG.playerRadius + 5),
   );
   ctx.stroke();
+  // Name label over the player who matters right now: the one you
+  // control, the carrier, or the scorer during a celebration.
+  const labelled =
+    p.controlled ||
+    world.carrier === p ||
+    (world.phase === 'goal' && world.lastScorer === p);
+  if (labelled && p.name) {
+    ctx.font = 'bold 11px sans-serif';
+    const label = `${p.num} ${p.name.toUpperCase()}`;
+    const tw = ctx.measureText(label).width + 14;
+    ctx.fillStyle = 'rgba(6,26,14,0.78)';
+    roundRect(ctx, p.x - tw / 2, p.y - CONFIG.playerRadius - 24, tw, 16, 8);
+    ctx.fill();
+    ctx.fillStyle = p.controlled ? CONFIG.colors.accent : '#ffffff';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(label, p.x, p.y - CONFIG.playerRadius - 15.5);
+  }
+  // Slide-tackle cooldown pip: a small arc that refills under the
+  // controlled player, so F never feels like it silently ate input.
+  if (p.controlled && p.slideTimer > 0) {
+    const ratio = 1 - clamp(p.slideTimer / CONFIG.slideCooldown, 0, 1);
+    ctx.strokeStyle = 'rgba(255,255,255,0.85)';
+    ctx.lineWidth = 2.5;
+    ctx.beginPath();
+    ctx.arc(
+      p.x, p.y, CONFIG.playerRadius + 11,
+      -Math.PI / 2, -Math.PI / 2 + ratio * Math.PI * 2,
+    );
+    ctx.stroke();
+  }
   // Stamina bar under the controlled player.
   if (p.controlled) {
     const w = 40;
@@ -333,21 +365,190 @@ function drawScoreboard(ctx, world) {
   }
 }
 
+// Live stats strip tucked under the scoreboard: possession split as
+// a two-colour bar, then shots / on target / passes for both sides.
+function drawStatsStrip(ctx, world) {
+  const w = 560;
+  const x = (CONFIG.canvasWidth - w) / 2;
+  const y = 74;
+  const h = 20;
+  const poss = possessionPct(world);
+  const s = world.stats;
+  ctx.fillStyle = 'rgba(13,31,20,0.88)';
+  roundRect(ctx, x, y, w, h, 9);
+  ctx.fill();
+  // Possession bar on the left third of the strip.
+  const barX = x + 12;
+  const barW = 150;
+  ctx.fillStyle = CONFIG.teams[1].shirt;
+  roundRect(ctx, barX, y + 6, barW, 8, 4);
+  ctx.fill();
+  ctx.fillStyle = CONFIG.teams[0].shirt;
+  if (poss[0] > 2) {
+    roundRect(ctx, barX, y + 6, (barW * poss[0]) / 100, 8, 4);
+    ctx.fill();
+  }
+  ctx.fillStyle = '#ffffff';
+  ctx.font = 'bold 12px sans-serif';
+  ctx.textAlign = 'left';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(
+    `Poss ${poss[0]}%–${poss[1]}%`,
+    barX + barW + 10,
+    y + h / 2 + 0.5,
+  );
+  ctx.textAlign = 'right';
+  ctx.fillText(
+    `Shots ${s.shots[0]}–${s.shots[1]}  •  On target ${s.onTarget[0]}–${s.onTarget[1]}  •  Passes ${s.passes[0]}–${s.passes[1]}`,
+    x + w - 12,
+    y + h / 2 + 0.5,
+  );
+}
+
+// Broadcast radar in the top-left: every player as a kit-coloured
+// dot, the ball in white, the controlled player ringed in amber.
+function drawMinimap(ctx, world) {
+  const w = 196;
+  const h = 96;
+  const x = 14;
+  const y = 12;
+  const pitch = CONFIG.pitch;
+  ctx.fillStyle = 'rgba(13,31,20,0.88)';
+  roundRect(ctx, x, y, w, h, 10);
+  ctx.fill();
+  ctx.strokeStyle = 'rgba(255,255,255,0.35)';
+  ctx.lineWidth = 1.5;
+  roundRect(ctx, x, y, w, h, 10);
+  ctx.stroke();
+  ctx.fillStyle = 'rgba(255,255,255,0.65)';
+  ctx.font = 'bold 10px sans-serif';
+  ctx.textAlign = 'left';
+  ctx.textBaseline = 'middle';
+  ctx.fillText('RADAR', x + 10, y + 11);
+  const mx = x + 10;
+  const my = y + 20;
+  const mw = w - 20;
+  const mh = h - 30;
+  ctx.fillStyle = 'rgba(47,158,79,0.55)';
+  ctx.fillRect(mx, my, mw, mh);
+  ctx.strokeStyle = 'rgba(255,255,255,0.7)';
+  ctx.lineWidth = 1;
+  ctx.strokeRect(mx, my, mw, mh);
+  ctx.beginPath();
+  ctx.moveTo(mx + mw / 2, my);
+  ctx.lineTo(mx + mw / 2, my + mh);
+  ctx.stroke();
+  ctx.beginPath();
+  ctx.arc(mx + mw / 2, my + mh / 2, 11, 0, Math.PI * 2);
+  ctx.stroke();
+  const plot = (px, py) => [
+    mx + clamp((px - pitch.x) / pitch.w, 0, 1) * mw,
+    my + clamp((py - pitch.y) / pitch.h, 0, 1) * mh,
+  ];
+  for (const p of world.players) {
+    const [dx, dy] = plot(p.x, p.y);
+    ctx.fillStyle = CONFIG.teams[p.team].shirt;
+    ctx.beginPath();
+    ctx.arc(dx, dy, 4, 0, Math.PI * 2);
+    ctx.fill();
+    if (p.controlled) {
+      ctx.strokeStyle = CONFIG.colors.accent;
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.arc(dx, dy, 6.5, 0, Math.PI * 2);
+      ctx.stroke();
+    }
+  }
+  const [bx, by] = plot(world.ball.x, world.ball.y);
+  ctx.fillStyle = '#ffffff';
+  ctx.beginPath();
+  ctx.arc(bx, by, 3, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.strokeStyle = '#1c1c1c';
+  ctx.lineWidth = 1;
+  ctx.stroke();
+}
+
+// Difficulty badge top-right, mirroring the radar, with the keys
+// that change it so the option is discoverable mid-match.
+function drawDifficultyBadge(ctx, world) {
+  const w = 196;
+  const h = 52;
+  const x = CONFIG.canvasWidth - w - 14;
+  const y = 12;
+  ctx.fillStyle = 'rgba(13,31,20,0.88)';
+  roundRect(ctx, x, y, w, h, 10);
+  ctx.fill();
+  ctx.strokeStyle = 'rgba(255,255,255,0.35)';
+  ctx.lineWidth = 1.5;
+  roundRect(ctx, x, y, w, h, 10);
+  ctx.stroke();
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillStyle = 'rgba(255,255,255,0.65)';
+  ctx.font = 'bold 10px sans-serif';
+  ctx.fillText('DIFFICULTY  •  KEYS 1 / 2 / 3', x + w / 2, y + 13);
+  ctx.fillStyle = CONFIG.colors.accent;
+  ctx.font = 'bold 20px sans-serif';
+  ctx.fillText(difficultyOf(world).name.toUpperCase(), x + w / 2, y + 35);
+}
+
+// Commentary ticker along the foot of the pitch: the latest moment
+// of the match in words, fading to a holding line between events.
+function drawCommentary(ctx, world) {
+  const w = 820;
+  const h = 30;
+  const x = (CONFIG.canvasWidth - w) / 2;
+  const y = CONFIG.pitch.y + CONFIG.pitch.h + 10;
+  ctx.fillStyle = 'rgba(13,31,20,0.92)';
+  roundRect(ctx, x, y, w, h, 10);
+  ctx.fill();
+  ctx.strokeStyle = 'rgba(255,179,71,0.55)';
+  ctx.lineWidth = 1.5;
+  roundRect(ctx, x, y, w, h, 10);
+  ctx.stroke();
+  ctx.fillStyle = CONFIG.colors.accent;
+  ctx.font = 'bold 11px sans-serif';
+  ctx.textAlign = 'left';
+  ctx.textBaseline = 'middle';
+  ctx.fillText('LIVE', x + 14, y + h / 2 + 0.5);
+  ctx.fillStyle = '#ffffff';
+  ctx.font = '15px sans-serif';
+  const line = world.commentaryTimer > 0
+    ? world.commentary
+    : 'Senja in orange, Rimba in green — E through-ball, F slide tackle.';
+  ctx.fillText(line, x + 56, y + h / 2 + 0.5);
+}
+
 function drawOverlay(ctx, world) {
   const cx = CONFIG.canvasWidth / 2;
   const cy = CONFIG.canvasHeight / 2 - 20;
   if (world.phase === 'kickoff' && world.message) {
-    ctx.fillStyle = 'rgba(6,26,14,0.55)';
-    roundRect(ctx, cx - 260, cy - 52, 520, 104, 16);
+    ctx.fillStyle = 'rgba(6,26,14,0.62)';
+    roundRect(ctx, cx - 300, cy - 72, 600, 144, 16);
     ctx.fill();
     ctx.fillStyle = '#ffffff';
-    ctx.font = 'bold 40px sans-serif';
+    ctx.font = 'bold 42px sans-serif';
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
-    ctx.fillText('SENJA STRIKERS', cx, cy - 14);
+    ctx.fillText('SENJA STRIKERS', cx, cy - 38);
     ctx.font = '18px sans-serif';
     ctx.fillStyle = CONFIG.colors.accent;
-    ctx.fillText(world.message + '  •  WASD move, click pass, Space shoot', cx, cy + 24);
+    ctx.fillText(world.message + '  •  WASD move, click pass, Space shoot', cx, cy + 2);
+    ctx.font = '15px sans-serif';
+    ctx.fillStyle = '#ffffff';
+    ctx.fillText(
+      'E through-ball  •  F slide tackle  •  Shift sprint  •  Q switch',
+      cx,
+      cy + 30,
+    );
+    ctx.fillStyle = CONFIG.colors.accent;
+    ctx.font = 'bold 15px sans-serif';
+    ctx.fillText(
+      `Difficulty: ${difficultyOf(world).name}  —  press 1 Santai · 2 Normal · 3 Sengit`,
+      cx,
+      cy + 56,
+    );
   } else if (world.phase === 'goal') {
     ctx.fillStyle = 'rgba(6,26,14,0.6)';
     roundRect(ctx, cx - 280, cy - 60, 560, 120, 18);
@@ -359,8 +560,11 @@ function drawOverlay(ctx, world) {
     ctx.fillText('GOAL!', cx, cy - 16);
     ctx.fillStyle = '#ffffff';
     ctx.font = 'bold 22px sans-serif';
+    const scorerLine = world.lastScorer
+      ? `${world.lastScorer.num} ${world.lastScorer.name} scores for ${CONFIG.teams[world.goalTeam].name}!`
+      : `${CONFIG.teams[world.goalTeam].name} score!`;
     ctx.fillText(
-      `${CONFIG.teams[world.goalTeam].name}  ${world.score[0]} – ${world.score[1]}`,
+      `${scorerLine}   ${world.score[0]} – ${world.score[1]}`,
       cx,
       cy + 30,
     );
@@ -368,24 +572,54 @@ function drawOverlay(ctx, world) {
     const winner = world.score[0] === world.score[1]
       ? 'It ends level — a draw under the lights.'
       : `${CONFIG.teams[world.score[0] > world.score[1] ? 0 : 1].name} win it!`;
-    ctx.fillStyle = 'rgba(6,26,14,0.72)';
-    roundRect(ctx, cx - 300, cy - 70, 600, 150, 18);
+    ctx.fillStyle = 'rgba(6,26,14,0.78)';
+    roundRect(ctx, cx - 320, cy - 118, 640, 246, 18);
     ctx.fill();
     ctx.fillStyle = '#ffffff';
-    ctx.font = 'bold 52px sans-serif';
+    ctx.font = 'bold 50px sans-serif';
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
-    ctx.fillText('FULL TIME', cx, cy - 26);
+    ctx.fillText('FULL TIME', cx, cy - 82);
     ctx.font = 'bold 30px sans-serif';
     ctx.fillStyle = CONFIG.colors.accent;
     ctx.fillText(
       `Senja FC ${world.score[0]} – ${world.score[1]} Rimba FC`,
       cx,
-      cy + 20,
+      cy - 38,
     );
     ctx.font = '18px sans-serif';
     ctx.fillStyle = '#ffffff';
-    ctx.fillText(winner, cx, cy + 52);
+    ctx.fillText(winner, cx, cy - 8);
+    // Match stats table: the story of the game in five rows.
+    const poss = possessionPct(world);
+    const s = world.stats;
+    const rows = [
+      ['Possession', `${poss[0]}%`, `${poss[1]}%`],
+      ['Shots (on target)', `${s.shots[0]} (${s.onTarget[0]})`, `${s.shots[1]} (${s.onTarget[1]})`],
+      ['Passes', String(s.passes[0]), String(s.passes[1])],
+      ['Tackles won', String(s.tackles[0]), String(s.tackles[1])],
+      ['Saves', String(s.saves[0]), String(s.saves[1])],
+    ];
+    ctx.font = 'bold 15px sans-serif';
+    ctx.fillStyle = CONFIG.teams[0].shirt;
+    ctx.textAlign = 'right';
+    ctx.fillText('SENJA', cx - 120, cy + 24);
+    ctx.fillStyle = CONFIG.teams[1].shirt;
+    ctx.textAlign = 'left';
+    ctx.fillText('RIMBA', cx + 120, cy + 24);
+    rows.forEach((row, i) => {
+      const ry = cy + 48 + i * 20;
+      ctx.fillStyle = 'rgba(255,255,255,0.75)';
+      ctx.font = '14px sans-serif';
+      ctx.textAlign = 'center';
+      ctx.fillText(row[0], cx, ry);
+      ctx.fillStyle = '#ffffff';
+      ctx.font = 'bold 15px sans-serif';
+      ctx.textAlign = 'right';
+      ctx.fillText(row[1], cx - 120, ry);
+      ctx.textAlign = 'left';
+      ctx.fillText(row[2], cx + 120, ry);
+    });
   } else if (world.paused) {
     ctx.fillStyle = 'rgba(6,26,14,0.6)';
     ctx.fillRect(0, 0, CONFIG.canvasWidth, CONFIG.canvasHeight);
@@ -410,8 +644,8 @@ function drawHint(ctx, world) {
   ctx.textBaseline = 'alphabetic';
   const carrier = world.carrier;
   const hint = carrier && carrier.team === 0
-    ? 'WASD move  •  Click / X pass  •  Space or right-click shoot (aim with mouse)  •  Shift sprint  •  Q switch  •  R restart  •  P pause'
-    : 'WASD move  •  Click / X pass  •  Space or right-click shoot  •  Shift sprint  •  Q switch  •  R restart  •  P pause';
+    ? 'WASD move  •  Click / X pass  •  E through-ball  •  Space shoot (aim with mouse)  •  Shift sprint  •  Q switch  •  R restart'
+    : 'WASD move  •  F slide tackle  •  E through-ball  •  Space shoot  •  Shift sprint  •  Q switch  •  1/2/3 difficulty  •  R restart  •  P pause';
   ctx.fillText(hint, CONFIG.canvasWidth / 2, CONFIG.canvasHeight - 10);
 }
 
@@ -428,6 +662,10 @@ export function draw(ctx, world, view) {
   for (const p of ordered) drawPlayer(ctx, world, p);
   drawBall(ctx, world);
   drawScoreboard(ctx, world);
+  drawStatsStrip(ctx, world);
+  drawMinimap(ctx, world);
+  drawDifficultyBadge(ctx, world);
+  drawCommentary(ctx, world);
   // Shot-charge meter near the ball while aiming.
   if (view && view.charging && world.carrier && world.carrier.team === 0) {
     const w = 90;

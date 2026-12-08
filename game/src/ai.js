@@ -15,6 +15,7 @@ import {
   passBall,
   shootBall,
   nearestPlayer,
+  difficultyOf,
 } from './world.js';
 
 // Where a player should stand when the ball is dead or their side is
@@ -155,8 +156,11 @@ function updateOutfield(world, p, dt) {
   }
 
   if (theirBall) {
-    // Press: the two closest outfielders hunt the carrier, the rest
-    // drop goal-side and protect the middle.
+    // Press: the closest outfielders hunt the carrier — one on
+    // Santai, two on Normal, three on Sengit when Rimba are the
+    // pressing side — and the rest drop goal-side to protect the
+    // middle. Senja's own press stays at two whatever the level.
+    const pressCount = p.team === 1 ? difficultyOf(world).pressers : 2;
     const pressers = world.players
       .filter((q) => q.team === p.team && q.role !== 'GK')
       .sort(
@@ -164,7 +168,7 @@ function updateOutfield(world, p, dt) {
           distance(a.x, a.y, carrier.x, carrier.y) -
           distance(b.x, b.y, carrier.x, carrier.y),
       )
-      .slice(0, 2);
+      .slice(0, pressCount);
     if (pressers.includes(p)) {
       // Meet the carrier a step ahead of where he is running.
       p.tx = carrier.x + carrier.vx * 0.25;
@@ -203,7 +207,7 @@ export function updateAI(world, dt) {
 export function maybeComputerPass(world) {
   const carrier = world.carrier;
   if (!carrier || carrier.team !== 1 || carrier.controlled) return;
-  if (Math.random() < 0.012) {
+  if (Math.random() < difficultyOf(world).passChance) {
     const mate = bestPassTarget(world, carrier);
     if (mate) passBall(world, carrier, mate);
   }

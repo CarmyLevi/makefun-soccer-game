@@ -8,10 +8,13 @@ import {
   createWorld,
   stepWorld,
   passBall,
+  throughBall,
+  slideTackle,
   shootBall,
   bestPassTarget,
   pickControlled,
   resetKickoff,
+  say,
 } from './world.js';
 import { updateAI, maybeComputerPass } from './ai.js';
 import { Input } from './input.js';
@@ -31,8 +34,11 @@ const sfx = new SoundFX();
 function drainEvents() {
   for (const ev of world.events) {
     if (ev.type === 'pass') sfx.pass();
+    else if (ev.type === 'through') sfx.pass();
     else if (ev.type === 'shoot') sfx.kick(ev.power);
     else if (ev.type === 'tackle') sfx.kick(0.4);
+    else if (ev.type === 'slide') sfx.kick(ev.won ? 0.55 : 0.25);
+    else if (ev.type === 'save') sfx.cheer();
     else if (ev.type === 'goal') {
       sfx.cheer();
       sfx.whistle(false);
@@ -61,6 +67,25 @@ function humanShoot(targetX, targetY, power) {
 
 const input = new Input(canvas, {
   onPass: humanPass,
+  onThrough: () => {
+    sfx.ensure();
+    if (world.phase !== 'play' || !world.carrier) return;
+    if (world.carrier.team !== 0) return;
+    throughBall(world, world.carrier);
+  },
+  onSlide: () => {
+    sfx.ensure();
+    slideTackle(world);
+  },
+  onDifficulty: (level) => {
+    sfx.ensure();
+    world.difficulty = clamp(level, 0, CONFIG.difficulties.length - 1);
+    say(
+      world,
+      `Difficulty set to ${CONFIG.difficulties[world.difficulty].name} — Rimba adjust their press.`,
+      4,
+    );
+  },
   onShoot: humanShoot,
   onSwitch: () => {
     sfx.ensure();
@@ -68,7 +93,9 @@ const input = new Input(canvas, {
   },
   onRestart: () => {
     sfx.ensure();
+    const keepDifficulty = world.difficulty;
     const fresh = createWorld(seed);
+    fresh.difficulty = keepDifficulty;
     // Swap the fresh state into the live world object in place, so the
     // loop, the renderer and the input hooks keep working.
     for (const key of Object.keys(world)) delete world[key];

@@ -22,6 +22,8 @@ export const CONFIG = {
       shorts: '#20242e',
       trim: '#fff3e0',
       attackDir: 1, // attacks the right-hand goal
+      // Squad names by formation slot: GK, DF, DF, MF, FW.
+      names: ['Bara', 'Raka', 'Dimas', 'Arka', 'Galang'],
     },
     {
       name: 'Rimba FC',
@@ -31,8 +33,19 @@ export const CONFIG = {
       shorts: '#f4f7f5',
       trim: '#083b28',
       attackDir: -1, // attacks the left-hand goal
+      names: ['Jati', 'Bayu', 'Reno', 'Seno', 'Kala'],
     },
   ],
+
+  // Difficulty, picked with 1 / 2 / 3 at any time. It scales how fast
+  // Rimba run, how many of them press the carrier at once, and how
+  // often their carrier looks for a pass instead of dribbling into us.
+  difficulties: [
+    { name: 'Santai', aiSpeedFactor: 0.88, pressers: 1, passChance: 0.006 },
+    { name: 'Normal', aiSpeedFactor: 1, pressers: 2, passChance: 0.012 },
+    { name: 'Sengit', aiSpeedFactor: 1.12, pressers: 3, passChance: 0.02 },
+  ],
+  defaultDifficulty: 1, // Normal
 
   // Movement, in pixels per second.
   playerWalkSpeed: 235,
@@ -61,6 +74,20 @@ export const CONFIG = {
   shotLift: 300, // upward velocity of a full-power shot
   shootRange: 330, // AI starts thinking about shooting inside this
   shotChargeTime: 0.45,
+
+  // Through-ball (E): played into the space ahead of the best runner,
+  // faster and with more lead than a normal pass, so it can split a
+  // defence — but a loose one is easy for a keeper to claim.
+  throughSpeed: 540,
+  throughLead: 0.85, // seconds of runner movement to aim ahead of
+
+  // Slide tackle (F): a lunge that wins the ball from further out
+  // than a standing tackle, at the cost of a long recovery if it
+  // misses and a breather on the grass either way.
+  slideRange: 64,
+  slideCooldown: 2.4,
+  slideRecover: 0.7, // seconds the tackler is slowed after lunging
+  slideSlowFactor: 0.35,
 
   // Stamina: 0..100. Sprinting drains, easing off recovers.
   staminaMax: 100,
